@@ -304,12 +304,13 @@
 
 
 // A MCP Test: Control a lamp
-#define LAMP_GPIO GPIO_NUM_14
+//#define LAMP_GPIO GPIO_NUM_14
 
 // Servo driver PCA9685 menumpang di bus I2C kamera (SCCB): SDA = GPIO4, SCL = GPIO5.
 // JANGAN pakai GPIO43/44, itu pin console UART0 (log serial akan hilang).
-#define SERVO_I2C_SDA_PIN     CAMERA_PIN_14
-#define SERVO_I2C_SCL_PIN     CAMERA_PIN_46
+// Servo driver PCA9685 pakai bus I2C sendiri agar tidak bentrok dengan kamera
+#define SERVO_I2C_SDA_PIN     GPIO_NUM_14
+#define SERVO_I2C_SCL_PIN     GPIO_NUM_46
 #define SERVO_PCA9685_ADDR    0x40
 
 #endif // _BOARD_CONFIG_H_
