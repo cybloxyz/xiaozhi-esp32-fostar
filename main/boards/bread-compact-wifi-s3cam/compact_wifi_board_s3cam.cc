@@ -183,7 +183,8 @@ private:
     // jadi kita ambil handle-nya, bukan membuat bus baru.
     void InitializeServo() {
         i2c_master_bus_handle_t servo_bus = nullptr;
-        for (int port = 0; port < 2 && servo_bus == nullptr; port++) {
+        // Port 1 dulu: di log, driver kamera memakai port 1
+        for (int port = 1; port >= 0 && servo_bus == nullptr; port--) {
             if (i2c_master_get_bus_handle((i2c_port_num_t)port, &servo_bus) != ESP_OK) {
                 servo_bus = nullptr;
             }
@@ -204,6 +205,18 @@ private:
                 ESP_LOGE(TAG, "Gagal membuat bus I2C servo: %s", esp_err_to_name(err));
                 return;
             }
+        }
+        // Diagnosa: catat semua device yang menjawab di bus ini
+        // (kamera OV3660 = 0x3C, PCA9685 seharusnya 0x40)
+        int found = 0;
+        for (uint8_t addr = 0x08; addr < 0x78; addr++) {
+            if (i2c_master_probe(servo_bus, addr, 20) == ESP_OK) {
+                ESP_LOGI(TAG, "Device I2C ditemukan di 0x%02X", addr);
+                found++;
+            }
+        }
+        if (found == 0) {
+            ESP_LOGW(TAG, "Tidak ada device I2C yang menjawab di bus ini");
         }
         servo_mcp_ = new ServoMcp(servo_bus, SERVO_PCA9685_ADDR);
     }
