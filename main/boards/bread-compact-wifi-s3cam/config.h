@@ -30,8 +30,7 @@
 
 #define BUILTIN_LED_GPIO        GPIO_NUM_48
 #define BOOT_BUTTON_GPIO        GPIO_NUM_0
-// Tombol sentuh TTP223 (active-high), output ke GPIO3
-#define TOUCH_BUTTON_GPIO       GPIO_NUM_3
+#define TOUCH_BUTTON_GPIO       GPIO_NUM_NC
 #define VOLUME_UP_BUTTON_GPIO   GPIO_NUM_NC
 #define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_NC
 
@@ -305,12 +304,5 @@
 
 // A MCP Test: Control a lamp
 #define LAMP_GPIO GPIO_NUM_14
-
-// Servo driver PCA9685 (bus I2C sendiri, terpisah dari kamera)
-// GPIO43/44 = pin UART0, aman kalau console lewat USB-Serial-JTAG.
-// Kalau console pakai UART default, pindahkan ke GPIO bebas lain.
-#define SERVO_I2C_SDA_PIN     GPIO_NUM_43
-#define SERVO_I2C_SCL_PIN     GPIO_NUM_44
-#define SERVO_PCA9685_ADDR    0x40
 
 #endif // _BOARD_CONFIG_H_
