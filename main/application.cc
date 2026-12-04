@@ -22,6 +22,9 @@
 
 #define TAG "Application"
 
+// Hook opsional: board bisa mengisi ini untuk menerima emosi dari server (dipakai servo animatronic)
+void (*g_emotion_hook)(const char* emotion) = nullptr;
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -706,11 +709,14 @@ void Application::InitializeProtocol() {
                     display->SetChatMessage("user", message.c_str());
                 });
             }
-        } else if (strcmp(type->valuestring, "llm") == 0) {
+        }        } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
             if (cJSON_IsString(emotion)) {
                 Schedule([display, emotion_str = std::string(emotion->valuestring)]() {
                     display->SetEmotion(emotion_str.c_str());
+                    if (g_emotion_hook) {
+                        g_emotion_hook(emotion_str.c_str());
+                    }
                 });
             }
         } else if (strcmp(type->valuestring, "mcp") == 0) {
