@@ -9,6 +9,7 @@
 #include "lamp_controller.h"
 #include "led/single_led.h"
 #include "esp32_camera.h"
+#include "servo_mcp.h"
 
 #include <esp_log.h>
 #include <driver/i2c_master.h>
@@ -64,10 +65,12 @@ class CompactWifiBoardS3Cam : public WifiBoard {
 private:
  
     Button boot_button_;
+    Button touch_button_;   // TTP223 (active-high) di TOUCH_BUTTON_GPIO
 #ifndef CONFIG_BREAD_COMPACT_WIFI_CAM_DISABLE_LCD
     LcdDisplay* display_;
 #endif
     Esp32Camera* camera_;
+    ServoMcp* servo_mcp_ = nullptr;
 
 #ifndef CONFIG_BREAD_COMPACT_WIFI_CAM_DISABLE_LCD
     void InitializeSpi() {
@@ -167,17 +170,43 @@ private:
             }
             app.ToggleChatState();
         });
+
+        // Tombol sentuh TTP223: sentuh sekali = buka sesi, sentuh lagi = tutup
+        touch_button_.OnClick([this]() {
+            Application::GetInstance().ToggleChatState();
+        });
+    }
+
+    // Bus I2C sendiri untuk PCA9685 (port 1, terpisah dari SCCB kamera di port 0)
+    void InitializeServo() {
+        i2c_master_bus_config_t bus_cfg = {};
+        bus_cfg.i2c_port = I2C_NUM_1;
+        bus_cfg.sda_io_num = SERVO_I2C_SDA_PIN;
+        bus_cfg.scl_io_num = SERVO_I2C_SCL_PIN;
+        bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+        bus_cfg.glitch_ignore_cnt = 7;
+        bus_cfg.flags.enable_internal_pullup = true;
+
+        i2c_master_bus_handle_t servo_bus = nullptr;
+        esp_err_t err = i2c_new_master_bus(&bus_cfg, &servo_bus);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Gagal membuat bus I2C servo: %s", esp_err_to_name(err));
+            return;
+        }
+        servo_mcp_ = new ServoMcp(servo_bus, SERVO_PCA9685_ADDR);
     }
 
 public:
     CompactWifiBoardS3Cam() :
-        boot_button_(BOOT_BUTTON_GPIO) {
+        boot_button_(BOOT_BUTTON_GPIO),
+        touch_button_(TOUCH_BUTTON_GPIO, true) {
 #ifndef CONFIG_BREAD_COMPACT_WIFI_CAM_DISABLE_LCD
         InitializeSpi();
         InitializeLcdDisplay();
 #endif
         InitializeButtons();
         InitializeCamera();
+        InitializeServo();
 #ifndef CONFIG_BREAD_COMPACT_WIFI_CAM_DISABLE_LCD
         if (DISPLAY_BACKLIGHT_PIN != GPIO_NUM_NC) {
             GetBacklight()->RestoreBrightness();
