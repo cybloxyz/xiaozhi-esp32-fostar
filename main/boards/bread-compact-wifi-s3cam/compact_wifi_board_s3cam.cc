@@ -177,21 +177,33 @@ private:
         });
     }
 
-    // Bus I2C sendiri untuk PCA9685 (port 1, terpisah dari SCCB kamera di port 0)
+    // PCA9685 menumpang di bus SCCB kamera (GPIO4 = SDA, GPIO5 = SCL). Alamatnya
+    // beda (OV3660 = 0x3C, PCA9685 = 0x40), jadi bisa satu bus. Bus itu sudah
+    // dibuat driver kamera (nomor port-nya dipilih driver, di log tadi port 1),
+    // jadi kita ambil handle-nya, bukan membuat bus baru.
     void InitializeServo() {
-        i2c_master_bus_config_t bus_cfg = {};
-        bus_cfg.i2c_port = I2C_NUM_1;
-        bus_cfg.sda_io_num = SERVO_I2C_SDA_PIN;
-        bus_cfg.scl_io_num = SERVO_I2C_SCL_PIN;
-        bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
-        bus_cfg.glitch_ignore_cnt = 7;
-        bus_cfg.flags.enable_internal_pullup = true;
-
         i2c_master_bus_handle_t servo_bus = nullptr;
-        esp_err_t err = i2c_new_master_bus(&bus_cfg, &servo_bus);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Gagal membuat bus I2C servo: %s", esp_err_to_name(err));
-            return;
+        for (int port = 0; port < 2 && servo_bus == nullptr; port++) {
+            if (i2c_master_get_bus_handle((i2c_port_num_t)port, &servo_bus) != ESP_OK) {
+                servo_bus = nullptr;
+            }
+        }
+
+        if (servo_bus == nullptr) {
+            // Kamera tidak aktif (bus tidak ada): buat bus sendiri di pin yang sama
+            ESP_LOGW(TAG, "Bus I2C kamera tidak ditemukan, membuat bus baru untuk servo");
+            i2c_master_bus_config_t bus_cfg = {};
+            bus_cfg.i2c_port = -1;  // auto pilih port yang bebas
+            bus_cfg.sda_io_num = SERVO_I2C_SDA_PIN;
+            bus_cfg.scl_io_num = SERVO_I2C_SCL_PIN;
+            bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+            bus_cfg.glitch_ignore_cnt = 7;
+            bus_cfg.flags.enable_internal_pullup = true;
+            esp_err_t err = i2c_new_master_bus(&bus_cfg, &servo_bus);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Gagal membuat bus I2C servo: %s", esp_err_to_name(err));
+                return;
+            }
         }
         servo_mcp_ = new ServoMcp(servo_bus, SERVO_PCA9685_ADDR);
     }
