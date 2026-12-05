@@ -13,13 +13,18 @@
 //
 // Servo N dipasang di channel PCA9685 nomor (N-1), kecuali kamu ubah tabel kServos.
 //
+// KALIBRASI: nilai di tabel kServos hanya nilai bawaan. Nilai hasil kalibrasi
+// disimpan di NVS (namespace "servo_cal") dan dimuat saat boot, jadi menyetel
+// servo tidak perlu build/flash ulang. Lihat tool self.servo.calibrate.
+//
 // Tool MCP (sengaja cuma 3):
 //   self.animatronic.gesture  -> nod / shake_head
 //   self.animatronic.look_at  -> lihat kiri / kanan / depan (ke arah manusia)
-//   self.servo.set_angle      -> KALIBRASI saja
+//   self.servo.calibrate      -> kalibrasi (move, set_center, set_min, set_max,
+//                                set_invert, show, save, reset)
 //
-// WAJIB: tambahkan hook emosi di application.cc (lihat penjelasan), kalau tidak
-// build gagal dengan "undefined reference to g_emotion_hook".
+// WAJIB: hook emosi di application.cc (g_emotion_hook), kalau tidak build gagal
+// dengan "undefined reference to g_emotion_hook".
 
 #pragma once
 
@@ -29,11 +34,13 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <nvs.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 #include <string>
 
@@ -99,8 +106,8 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// KONFIGURASI. Semua angka di bawah ini nilai awal (placeholder).
-// Kalibrasi tiap servo dulu pakai tool self.servo.set_angle, lalu isi ulang.
+// NILAI BAWAAN. Nilai ini dipakai kalau belum ada kalibrasi tersimpan di NVS.
+// Kalibrasi tiap servo lewat tool self.servo.calibrate, lalu "save".
 // ---------------------------------------------------------------------------
 enum ServoRole {
     SV_EAR = 0,   // servo1
@@ -126,25 +133,26 @@ struct ServoDef {
 // Urutan baris HARUS sama dengan enum ServoRole di atas
 static const ServoDef kServos[SV_COUNT] = {
     {"ear",         0,  60, 120, 90, false},  // servo1 telinga
-    {"neck_nod",    1,  70, 110, 90, false},  // servo2 angguk (offset + = turun/naik, cek)
+    {"neck_nod",    1,  70, 110, 90, false},  // servo2 angguk
     {"neck_shake",  2,  60, 120, 90, false},  // servo3 geleng
     {"eyelid_up",   3,  60, 100, 90, false},  // servo4 kelopak atas (center = terbuka)
     {"mouth",       4,  75, 115, 80, false},  // servo5 mulut (center = tertutup, + = membuka)
-    {"eye_x",       5,  65, 115, 90, false},  // servo6 mata kiri-kanan (+ = kanan, cek)
-    {"eye_y",       6,  75, 105, 90, false},  // servo7 mata atas-bawah (+ = atas, cek)
+    {"eye_x",       5,  65, 115, 90, false},  // servo6 mata kiri-kanan (+ = kanan)
+    {"eye_y",       6,  75, 105, 90, false},  // servo7 mata atas-bawah (+ = atas)
     {"eyelid_low",  7,  80, 120, 90, false},  // servo8 kelopak bawah (center = terbuka)
 };
 
 // Besar gerakan relatif terhadap center (derajat)
 constexpr int kEarSwing = 15;            // +-15 = total 30 derajat
 constexpr uint32_t kEarPeriodMs = 5000;  // telinga bergerak tiap 5 detik
-constexpr int kUpperLidClose = -25;      // kelopak atas menutup (cek arahnya)
-constexpr int kLowerLidClose = 15;       // kelopak bawah menutup (cek arahnya)
+constexpr int kUpperLidClose = -25;      // kelopak atas menutup (balik tandanya kalau terbalik)
+constexpr int kLowerLidClose = 15;       // kelopak bawah menutup (balik tandanya kalau terbalik)
 constexpr int kEyeSideOffset = 25;       // melihat kiri/kanan saat disuruh
 constexpr int kEyeUpOffset = 15;         // melihat atas
 constexpr int kEyeDownOffset = -15;      // melihat bawah
-constexpr uint32_t kNeckCooldownMs = 6000;  // jeda minimal angguk/geleng otomatis
-constexpr int kCalibrationMargin = 30;   // set_angle boleh melewati batas tabel sejauh ini
+constexpr uint32_t kNeckCooldownMs = 6000;   // jeda minimal angguk/geleng otomatis
+constexpr int kCalibrationMargin = 60;       // saat kalibrasi, boleh melewati batas sejauh ini
+constexpr uint32_t kManualHoldMs = 15000;    // lama servo yang sedang dikalibrasi "dikunci"
 
 // Emosi dari server -> reaksi otomatis. Ubah sesuai selera.
 static const char* const kNodEmotions[] = {"happy", "laughing", "loving", "delicious", "confident"};
@@ -161,7 +169,7 @@ static bool EmotionIn(const char* const (&list)[N], const std::string& e) {
 }
 
 // ---------------------------------------------------------------------------
-// Mesin gerak + perilaku + tool MCP
+// Mesin gerak + perilaku + kalibrasi NVS + tool MCP
 // ---------------------------------------------------------------------------
 class ServoMcp {
 public:
@@ -171,8 +179,12 @@ public:
         }
         const uint32_t now = NowMs();
         for (int i = 0; i < SV_COUNT; i++) {
-            ch_[i].def = &kServos[i];
-            ch_[i].cur = ch_[i].from = ch_[i].to = (float)kServos[i].center;
+            ch_[i].def = kServos[i];
+        }
+        const bool from_nvs = LoadNvs();
+        ESP_LOGI(SERVO_TAG, "Kalibrasi servo dimuat dari %s", from_nvs ? "NVS" : "tabel bawaan");
+        for (int i = 0; i < SV_COUNT; i++) {
+            ch_[i].cur = ch_[i].from = ch_[i].to = (float)ch_[i].def.center;
             Write(i, true);
         }
         next_blink_ = now + 3000;
@@ -198,15 +210,34 @@ private:
     static constexpr int kMaxSteps = 8;
 
     struct Chan {
-        const ServoDef* def = nullptr;
+        ServoDef def{};     // salinan yang bisa diubah oleh kalibrasi
         float cur = 0, from = 0, to = 0;
         uint32_t t0 = 0, dur = 0;
         Step seq[kMaxSteps] = {};
         int seq_n = 0, seq_i = 0;
         uint32_t seq_next = 0;
         uint32_t manual_until = 0;
+        bool manual_flag = false;
         int last_written = -1;
     };
+
+    // Format penyimpanan NVS
+    struct CalEntry {
+        int16_t min_angle;
+        int16_t max_angle;
+        int16_t center;
+        uint8_t invert;
+        uint8_t reserved;
+    };
+    struct CalBlob {
+        uint32_t magic;
+        uint8_t version;
+        uint8_t count;
+        uint8_t pad[2];
+        CalEntry e[SV_COUNT];
+    };
+    static constexpr uint32_t kCalMagic = 0x53564F43;  // "SVOC"
+    static constexpr uint8_t kCalVersion = 1;
 
     static ServoMcp*& Self() {
         static ServoMcp* p = nullptr;
@@ -220,6 +251,8 @@ private:
         return Step{(int16_t)offset, (uint16_t)move_ms, (uint16_t)hold_ms};
     }
 
+    int CenterOf(int role) const { return ch_[role].def.center; }
+
     // 500us = 0 derajat, 2400us = 180 derajat (aman untuk SG90)
     void SetAngle(uint8_t channel, int angle) {
         angle = std::clamp(angle, 0, 180);
@@ -231,20 +264,27 @@ private:
     void Write(int i, bool force = false) {
         Chan& c = ch_[i];
         int logical = std::clamp((int)lroundf(c.cur), 0, 180);
-        int physical = c.def->invert ? 180 - logical : logical;
+        int physical = c.def.invert ? 180 - logical : logical;
         if (!force && physical == c.last_written) return;
         c.last_written = physical;
-        SetAngle(c.def->channel, physical);
+        SetAngle(c.def.channel, physical);
     }
 
-    // Gerak halus ke sudut logis target dalam ms milidetik
-    void Go(int i, float logical, uint32_t ms, uint32_t now) {
+    // Gerak tanpa batas/kunci (dipakai kalibrasi)
+    void GoRaw(int i, float logical, uint32_t ms, uint32_t now) {
         Chan& c = ch_[i];
-        logical = std::clamp(logical, (float)c.def->min_angle, (float)c.def->max_angle);
         c.from = c.cur;
         c.to = logical;
         c.t0 = now;
         c.dur = ms;
+    }
+
+    // Gerak halus dalam batas aman. Diabaikan kalau channel sedang dikalibrasi.
+    void Go(int i, float logical, uint32_t ms, uint32_t now) {
+        Chan& c = ch_[i];
+        if (!Due(now, c.manual_until)) return;
+        logical = std::clamp(logical, (float)c.def.min_angle, (float)c.def.max_angle);
+        GoRaw(i, logical, ms, now);
     }
 
     bool Busy(int i, uint32_t now) const {
@@ -254,6 +294,7 @@ private:
 
     void Play(int i, const Step* steps, int n, uint32_t now) {
         Chan& c = ch_[i];
+        if (!Due(now, c.manual_until)) return;
         n = std::min(n, kMaxSteps);
         for (int k = 0; k < n; k++) c.seq[k] = steps[k];
         c.seq_n = n;
@@ -265,11 +306,16 @@ private:
     void Tick(uint32_t now) {
         for (int i = 0; i < SV_COUNT; i++) {
             Chan& c = ch_[i];
-            if (!Due(now, c.manual_until)) continue;  // sedang diatur manual (kalibrasi)
+
+            // Kalibrasi selesai (kunci habis): kembali ke posisi netral
+            if (c.manual_flag && Due(now, c.manual_until)) {
+                c.manual_flag = false;
+                Go(i, (float)c.def.center, 300, now);
+            }
 
             if (c.seq_n > 0 && Due(now, c.seq_next)) {
                 const Step s = c.seq[c.seq_i];
-                Go(i, (float)(c.def->center + s.offset), s.move_ms, now);
+                Go(i, (float)(c.def.center + s.offset), s.move_ms, now);
                 c.seq_next = now + s.move_ms + s.hold_ms;
                 if (++c.seq_i >= c.seq_n) c.seq_n = 0;
             }
@@ -331,13 +377,13 @@ private:
             int off = 8 + (int)(esp_random() % 18);  // 8..25 derajat
             if (esp_random() & 1) off = -off;
             if (esp_random() % 4 == 0) off = 0;      // sesekali kembali ke tengah
-            Go(SV_EYE_X, (float)(kServos[SV_EYE_X].center + off), 160, now);
+            Go(SV_EYE_X, (float)(CenterOf(SV_EYE_X) + off), 160, now);
             next_eye_x_ = now + 1500 + esp_random() % 3500;
         }
 
         // servo7: kembali ke tengah setelah melihat atas/bawah
         if (eye_y_active_ && Due(now, eye_y_revert_)) {
-            Go(SV_EYE_Y, (float)kServos[SV_EYE_Y].center, 250, now);
+            Go(SV_EYE_Y, (float)CenterOf(SV_EYE_Y), 250, now);
             eye_y_active_ = false;
         }
 
@@ -352,7 +398,7 @@ private:
             mouth_was_speaking_ = true;
         } else if (mouth_was_speaking_) {
             ch_[SV_MOUTH].seq_n = 0;
-            Go(SV_MOUTH, (float)kServos[SV_MOUTH].center, 150, now);
+            Go(SV_MOUTH, (float)CenterOf(SV_MOUTH), 150, now);
             mouth_was_speaking_ = false;
         }
     }
@@ -376,11 +422,11 @@ private:
         const std::string e = emotion ? emotion : "";
 
         if (EmotionIn(kLookUpEmotions, e)) {
-            Go(SV_EYE_Y, (float)(kServos[SV_EYE_Y].center + kEyeUpOffset), 200, now);
+            Go(SV_EYE_Y, (float)(CenterOf(SV_EYE_Y) + kEyeUpOffset), 200, now);
             eye_y_active_ = true;
             eye_y_revert_ = now + 3000;
         } else if (EmotionIn(kLookDownEmotions, e)) {
-            Go(SV_EYE_Y, (float)(kServos[SV_EYE_Y].center + kEyeDownOffset), 200, now);
+            Go(SV_EYE_Y, (float)(CenterOf(SV_EYE_Y) + kEyeDownOffset), 200, now);
             eye_y_active_ = true;
             eye_y_revert_ = now + 3000;
         }
@@ -396,27 +442,173 @@ private:
         }
     }
 
-    // Kalibrasi: servo diatur manual, perilaku otomatis channel itu jeda 8 detik
-    bool ManualSet(int channel, int angle) {
+    // ------------------------------------------------------------------
+    // Kalibrasi + NVS
+    // ------------------------------------------------------------------
+    int IndexOfChannel(int channel) const {
+        for (int i = 0; i < SV_COUNT; i++) {
+            if (ch_[i].def.channel == channel) return i;
+        }
+        return -1;
+    }
+
+    static bool EntryValid(int min_a, int max_a, int center) {
+        return min_a >= 0 && max_a <= 180 && min_a <= center && center <= max_a;
+    }
+
+    // -1 kalau semua valid, selain itu indeks servo pertama yang tidak valid
+    int FirstInvalid() const {
+        for (int i = 0; i < SV_COUNT; i++) {
+            const ServoDef& d = ch_[i].def;
+            if (!EntryValid(d.min_angle, d.max_angle, d.center)) return i;
+        }
+        return -1;
+    }
+
+    bool LoadNvs() {
+        nvs_handle_t h;
+        if (nvs_open("servo_cal", NVS_READONLY, &h) != ESP_OK) return false;
+        CalBlob b = {};
+        size_t len = sizeof(b);
+        const esp_err_t err = nvs_get_blob(h, "cal", &b, &len);
+        nvs_close(h);
+        if (err != ESP_OK || len != sizeof(b) || b.magic != kCalMagic ||
+            b.version != kCalVersion || b.count != SV_COUNT) {
+            return false;
+        }
+        for (int i = 0; i < SV_COUNT; i++) {
+            if (!EntryValid(b.e[i].min_angle, b.e[i].max_angle, b.e[i].center)) return false;
+        }
+        for (int i = 0; i < SV_COUNT; i++) {
+            ch_[i].def.min_angle = b.e[i].min_angle;
+            ch_[i].def.max_angle = b.e[i].max_angle;
+            ch_[i].def.center = b.e[i].center;
+            ch_[i].def.invert = b.e[i].invert != 0;
+        }
+        return true;
+    }
+
+    bool SaveNvs() {
+        CalBlob b = {};
+        b.magic = kCalMagic;
+        b.version = kCalVersion;
+        b.count = SV_COUNT;
+        for (int i = 0; i < SV_COUNT; i++) {
+            b.e[i].min_angle = (int16_t)ch_[i].def.min_angle;
+            b.e[i].max_angle = (int16_t)ch_[i].def.max_angle;
+            b.e[i].center = (int16_t)ch_[i].def.center;
+            b.e[i].invert = ch_[i].def.invert ? 1 : 0;
+        }
+        nvs_handle_t h;
+        if (nvs_open("servo_cal", NVS_READWRITE, &h) != ESP_OK) return false;
+        esp_err_t err = nvs_set_blob(h, "cal", &b, sizeof(b));
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+        return err == ESP_OK;
+    }
+
+    void EraseNvs() {
+        nvs_handle_t h;
+        if (nvs_open("servo_cal", NVS_READWRITE, &h) != ESP_OK) return;
+        nvs_erase_key(h, "cal");
+        nvs_commit(h);
+        nvs_close(h);
+    }
+
+    std::string Describe() const {
+        std::string out = dirty_ ? "Kalibrasi servo (ada perubahan yang BELUM disimpan):\n"
+                                 : "Kalibrasi servo:\n";
+        char buf[112];
+        for (int i = 0; i < SV_COUNT; i++) {
+            const ServoDef& d = ch_[i].def;
+            snprintf(buf, sizeof(buf), "channel %d %s: min=%d max=%d tengah=%d invert=%d\n",
+                     d.channel, d.name, d.min_angle, d.max_angle, d.center, d.invert ? 1 : 0);
+            out += buf;
+        }
+        return out;
+    }
+
+    // Gerak manual ke sudut tertentu; perilaku otomatis channel itu dikunci sementara
+    void GoManual(int i, int angle, uint32_t now) {
+        Chan& c = ch_[i];
+        c.seq_n = 0;
+        c.manual_flag = true;
+        c.manual_until = now + kManualHoldMs;
+        GoRaw(i, (float)angle, 250, now);
+    }
+
+    ReturnValue Calibrate(const std::string& action, int channel, int value) {
         std::lock_guard<std::mutex> lk(mu_);
         const uint32_t now = NowMs();
-        for (int i = 0; i < SV_COUNT; i++) {
-            const ServoDef& d = kServos[i];
-            if (d.channel != channel) continue;
-            const int lo = std::max(0, d.min_angle - kCalibrationMargin);
-            const int hi = std::min(180, d.max_angle + kCalibrationMargin);
-            angle = std::clamp(angle, lo, hi);
-            Chan& c = ch_[i];
-            c.seq_n = 0;
-            c.cur = c.from = c.to = (float)angle;
-            c.dur = 0;
-            c.manual_until = now + 8000;
-            const int physical = d.invert ? 180 - angle : angle;
-            c.last_written = physical;
-            SetAngle(d.channel, physical);
-            return true;
+
+        if (action == "show") {
+            return Describe();
         }
-        return false;
+        if (action == "save") {
+            const int bad = FirstInvalid();
+            if (bad >= 0) {
+                const ServoDef& d = ch_[bad].def;
+                char buf[128];
+                snprintf(buf, sizeof(buf),
+                         "Gagal: channel %d %s tidak valid (harus min <= tengah <= max). Perbaiki dulu.",
+                         d.channel, d.name);
+                return std::string(buf);
+            }
+            if (!SaveNvs()) return std::string("Gagal menulis ke memori device.");
+            dirty_ = false;
+            return std::string("Kalibrasi tersimpan permanen di memori device.");
+        }
+        if (action == "reset") {
+            EraseNvs();
+            for (int i = 0; i < SV_COUNT; i++) {
+                ch_[i].def = kServos[i];
+                ch_[i].seq_n = 0;
+                ch_[i].manual_flag = false;
+                ch_[i].manual_until = now;
+                GoRaw(i, (float)ch_[i].def.center, 300, now);
+                Write(i, true);
+            }
+            dirty_ = false;
+            return std::string("Kalibrasi dihapus, kembali ke nilai bawaan.");
+        }
+
+        const int i = IndexOfChannel(channel);
+        if (i < 0) return std::string("Channel itu tidak terdaftar sebagai servo.");
+        Chan& c = ch_[i];
+
+        if (action == "set_invert") {
+            c.def.invert = (value != 0);
+            Write(i, true);
+            dirty_ = true;
+            return std::string("Arah servo ") + c.def.name + (c.def.invert ? " dibalik." : " normal.");
+        }
+
+        const int lo = std::max(0, c.def.min_angle - kCalibrationMargin);
+        const int hi = std::min(180, c.def.max_angle + kCalibrationMargin);
+        const int v = std::clamp(value, lo, hi);
+
+        if (action == "move") {
+            GoManual(i, v, now);
+        } else if (action == "set_center") {
+            c.def.center = v;
+            dirty_ = true;
+            GoManual(i, v, now);
+        } else if (action == "set_min") {
+            c.def.min_angle = v;
+            dirty_ = true;
+            GoManual(i, v, now);
+        } else if (action == "set_max") {
+            c.def.max_angle = v;
+            dirty_ = true;
+            GoManual(i, v, now);
+        } else {
+            return std::string("action tidak dikenal. Pilihan: move, set_center, set_min, set_max, "
+                               "set_invert, show, save, reset.");
+        }
+        char buf[96];
+        snprintf(buf, sizeof(buf), "OK: servo %s (channel %d) %s ke %d%s.", c.def.name, c.def.channel,
+                 action.c_str(), v, v != value ? " (dibatasi)" : "");
+        return std::string(buf);
     }
 
     void RegisterTools() {
@@ -463,24 +655,33 @@ private:
                 }
                 std::lock_guard<std::mutex> lk(mu_);
                 const uint32_t now = NowMs();
-                Go(SV_EYE_X, (float)(kServos[SV_EYE_X].center + offset), 200, now);
-                Go(SV_EYE_Y, (float)kServos[SV_EYE_Y].center, 200, now);
+                Go(SV_EYE_X, (float)(CenterOf(SV_EYE_X) + offset), 200, now);
+                Go(SV_EYE_Y, (float)CenterOf(SV_EYE_Y), 200, now);
                 eye_y_active_ = false;
                 look_lock_until_ = now + (uint32_t)seconds * 1000;
                 return true;
             });
 
         mcp.AddTool(
-            "self.servo.set_angle",
-            "HANYA UNTUK KALIBRASI, panggil hanya jika pengguna meminta secara eksplisit. "
-            "Gerakkan satu servo ke sudut tertentu (0-180). Channel 0=telinga, 1=angguk, 2=geleng, "
-            "3=kelopak atas, 4=mulut, 5=mata kiri-kanan, 6=mata atas-bawah, 7=kelopak bawah. "
-            "Servo itu berhenti bergerak otomatis selama 8 detik.",
-            PropertyList({Property("channel", kPropertyTypeInteger, 0, 15),
-                          Property("angle", kPropertyTypeInteger, 0, 180)}),
+            "self.servo.calibrate",
+            "HANYA UNTUK KALIBRASI, panggil hanya jika pengguna memintanya secara eksplisit. "
+            "Channel: 0=telinga, 1=angguk, 2=geleng, 3=kelopak atas, 4=mulut, 5=mata kiri-kanan, "
+            "6=mata atas-bawah, 7=kelopak bawah. action: move = coba sudut (belum menyimpan apa pun); "
+            "set_center = jadikan sudut ini posisi netral (kelopak: terbuka, mulut: tertutup); "
+            "set_min / set_max = jadikan sudut ini batas aman bawah / atas; "
+            "set_invert = balik arah putar (value 1) atau normal (value 0); "
+            "show = tampilkan semua nilai kalibrasi; "
+            "save = simpan semua nilai secara permanen di memori device; "
+            "reset = hapus kalibrasi tersimpan dan kembali ke nilai bawaan. "
+            "Setelah move/set, servo itu berhenti bergerak otomatis 15 detik. "
+            "Ubah sudut bertahap sekitar 5 derajat supaya mekanik tidak terbentur.",
+            PropertyList({Property("action", kPropertyTypeString),
+                          Property("channel", kPropertyTypeInteger, 0, 0, 15),
+                          Property("value", kPropertyTypeInteger, 90, 0, 180)}),
             [this](const PropertyList& properties) -> ReturnValue {
-                return ManualSet(properties["channel"].value<int>(),
-                                 properties["angle"].value<int>());
+                return Calibrate(properties["action"].value<std::string>(),
+                                 properties["channel"].value<int>(),
+                                 properties["value"].value<int>());
             });
     }
 
@@ -497,4 +698,5 @@ private:
     uint32_t last_neck_ms_ = 0;
     bool eye_y_active_ = false;
     bool mouth_was_speaking_ = false;
+    bool dirty_ = false;
 };
