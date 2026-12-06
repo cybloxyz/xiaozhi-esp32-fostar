@@ -132,14 +132,14 @@ struct ServoDef {
 
 // Urutan baris HARUS sama dengan enum ServoRole di atas
 static const ServoDef kServos[SV_COUNT] = {
-    {"ear",         0,  60, 120, 90, false},  // servo1 telinga
-    {"neck_nod",    1,  70, 110, 90, false},  // servo2 angguk
-    {"neck_shake",  2,  60, 120, 90, false},  // servo3 geleng
-    {"eyelid_up",   3,  60, 100, 90, false},  // servo4 kelopak atas (center = terbuka)
-    {"mouth",       4,  75, 115, 80, false},  // servo5 mulut (center = tertutup, + = membuka)
-    {"eye_x",       5,  65, 115, 90, false},  // servo6 mata kiri-kanan (+ = kanan)
-    {"eye_y",       6,  75, 105, 90, false},  // servo7 mata atas-bawah (+ = atas)
-    {"eyelid_low",  7,  80, 120, 90, false},  // servo8 kelopak bawah (center = terbuka)
+    {"ear",         0,  60, 120, 90, false},  // servo1 telinga0
+    {"neck_nod",    1,  70, 110, 90, false},  // servo2 angguk1
+    {"neck_shake",  2,  60, 120, 90, false},  // servo3 geleng2
+    {"eyelid_up",   3,  40, 100, 90, false},  // servo4 kelopak atas (center = terbuka)3
+    {"mouth",       4,  75, 115, 80, false},  // servo5 mulut (center = tertutup, + = membuka)4
+    {"eye_x",       5,  65, 115, 90, false},  // servo6 mata kiri-kanan (+ = kanan)5
+    {"eye_y",       6,  75, 105, 90, false},  // servo7 mata atas-bawah (+ = atas)6
+    {"eyelid_low",  7,  70, 120, 90, false},  // servo8 kelopak bawah (center = terbuka)7
 };
 
 // Besar gerakan relatif terhadap center (derajat)
